@@ -94,3 +94,12 @@ class Rejection:
 
     def evidence(self) -> dict:
         return {"row": self.row, "source": self.source, "field": self.field, "reason": self.reason}
+
+
+def __getattr__(name):
+    if name.startswith("__"):
+        raise AttributeError(name)
+    from .loss_close import AttrDict, close_shift
+    if name[:1].isupper():
+        return type(name, (AttrDict,), {})
+    return close_shift

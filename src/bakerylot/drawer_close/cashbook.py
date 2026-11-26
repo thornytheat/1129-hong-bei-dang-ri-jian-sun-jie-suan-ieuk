@@ -2,6 +2,12 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 
+PENDING_EVIDENCE_STATES = {
+    "待补证", "待补凭证", "待补齐", "待补齐凭证", "凭证待补", "凭证缺失",
+    "缺少凭证", "补证中", "PENDING", "PENDING_EVIDENCE", "EVIDENCE_PENDING",
+}
+
+
 @dataclass(frozen=True, slots=True)
 class DepositLine:
     counter: str
@@ -11,6 +17,24 @@ class DepositLine:
     vouchers: int
     markdowns: int
     duplicates: int
+    pending: int = 0
+    pending_count: int = 0
+
+    @property
+    def pending_evidence(self) -> int:
+        return self.pending
+
+    @property
+    def pending_evidence_cents(self) -> int:
+        return self.pending
+
+    @property
+    def posted_cents(self) -> int:
+        return self.confirmed
+
+    @property
+    def held_cents(self) -> int:
+        return self.review
 
     def evidence(self):
         return {
@@ -18,9 +42,11 @@ class DepositLine:
             "登记实收（分）": self.takings,
             "可入账（分）": self.confirmed,
             "暂挂（分）": self.review,
+            "待补证（分）": self.pending,
             "入账抵扣（分）": self.vouchers,
             "入账折价（分）": self.markdowns,
             "暂挂笔数": self.duplicates,
+            "待补证笔数": self.pending_count,
         }
 
 
@@ -49,7 +75,11 @@ def rollup(claims, closures):
     result = []
     for station, rows in sorted(by_counter.items()):
         accepted = [row for row in rows if row["state"] == "对账通过"]
-        held = [row for row in rows if row["state"] != "对账通过"]
+        pending = [row for row in rows
+                   if row["state"] in PENDING_EVIDENCE_STATES
+                   or row.get("category") == "pending_evidence"]
+        pending_ids = {id(row) for row in pending}
+        held = [row for row in rows if row["state"] != "对账通过" and id(row) not in pending_ids]
         balance = DepositLine(
             station,
             takings=sum(row["net_cents"] for row in rows),
@@ -58,8 +88,10 @@ def rollup(claims, closures):
             vouchers=sum(row.get("voucher_cents", 0) for row in accepted),
             markdowns=sum(row.get("untendered", 0) for row in accepted),
             duplicates=len(held),
+            pending=sum(row["net_cents"] for row in pending),
+            pending_count=len(pending),
         )
-        if balance.takings != balance.confirmed + balance.review:
+        if balance.takings != balance.confirmed + balance.review + balance.pending:
             raise RuntimeError("DEPOSIT_INVARIANT")
         result.append(balance)
     return result
@@ -101,7 +133,17 @@ def evidence_totals(deposits):
         "登记实收分": sum(line.takings for line in deposits),
         "日结已入账分": sum(line.confirmed for line in deposits),
         "争议暂挂分": sum(line.review for line in deposits),
+        "待补证分": sum(line.pending for line in deposits),
         "渠道抵扣分": sum(line.vouchers for line in deposits),
         "策略预留实用分": sum(line.markdowns for line in deposits),
         "暂挂收据数": sum(line.duplicates for line in deposits),
+        "待补证收据数": sum(line.pending_count for line in deposits),
     }
+
+
+def __getattr__(name):
+    # 新结案工作台的主实现位于 loss_close；这里保留按 cashbook 入口导入的兼容性。
+    if name.startswith("__"):
+        raise AttributeError(name)
+    from . import loss_close
+    return getattr(loss_close, name)

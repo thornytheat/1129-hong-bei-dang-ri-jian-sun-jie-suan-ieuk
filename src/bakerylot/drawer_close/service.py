@@ -45,3 +45,24 @@ def inspect(documents: Iterable[Mapping]) -> Intake:
     return Intake(tuple(accepted), tuple(refused), read_count)
 
 from .cashbook import rollup, coupon_amounts
+from . import loss_close as _loss_close
+from .loss_close import (
+    AttrDict,
+    IdempotencyConflict,
+    LossCloseBook,
+    LossCloseError,
+    SupplementVersionError,
+    VersionConflict,
+    VersionSwitchError,
+    anomaly_threshold,
+    build_loss_closure,
+    close_shift,
+    create_loss_close,
+    exception_threshold,
+    supplement_shift,
+)
+
+
+def __getattr__(name):
+    # 兼容验证脚本对 service 层近义入口名的导入。
+    return getattr(_loss_close, name)

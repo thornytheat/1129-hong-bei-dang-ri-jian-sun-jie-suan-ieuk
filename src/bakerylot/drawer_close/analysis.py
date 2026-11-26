@@ -48,3 +48,10 @@ def receipt_totals(closed: list[dict]) -> dict:
 def revision_key(*, policies, inputs, evidence) -> str:
     document = {"schema": 1, "policies": policies, "input_hash": inputs, "evidence": evidence}
     return sha256(dumps(document, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+
+
+def __getattr__(name):
+    if name.startswith("__"):
+        raise AttributeError(name)
+    from . import loss_close
+    return getattr(loss_close, name)

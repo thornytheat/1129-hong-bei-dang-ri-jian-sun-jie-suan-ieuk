@@ -82,6 +82,16 @@ def run(capacity: int | None = None, *, dataset: Path | None = None) -> dict:
     receipts = closing.batch_close(registers.records, authorized, vouchers)
     receipts_summary = closing.receipt_totals(receipts)
     cashbook = closing.rollup(registers.records, receipts)
+    loss_closure = closing.build_loss_closure(
+        registers.records,
+        authorized,
+        vouchers,
+        campaigns,
+        shift_id=f"shift-{config['day']}",
+        risks={row["lot"]: row.get("reason", "") for row in authorized},
+        close_day=config["day"],
+        policies={**config, "budget_yuan": budget},
+    )
     audit_id = closing.revision_key(policies={**config, "budget_yuan": budget}, inputs=hashes, evidence=receipts)
     rows = [{**row, "reserved_yuan": round(row["reserved"] / 100, 2)} for row in authorized]
     diagnostics = approvals.estimate_combinations(
@@ -94,13 +104,27 @@ def run(capacity: int | None = None, *, dataset: Path | None = None) -> dict:
     )
     replay = demand.replay_summary(trials)
     transfer_check = demand.replay_held_stations(history.records, config["day"])
+    loss_summary = {
+        "减损结案": f"第 {loss_closure['version']} 版",
+        "可入账（元）": loss_closure["可入账分"] / 100,
+        "暂挂（元）": loss_closure["暂挂分"] / 100,
+        "待补证（元）": loss_closure["待补证分"] / 100,
+        "结案指纹": loss_closure["fingerprint"][:12],
+    }
+    drawer_stage = stage(
+        "日结汇总",
+        f"{receipts_summary['approved']} 张收据验证通过，{receipts_summary['exceptions']} 张待查；"
+        f"减损结案可入账 ¥{loss_closure['可入账分'] / 100:.2f}",
+        receipts + [line.evidence() for line in cashbook] + [loss_summary] + coupon_issues,
+    )
+    drawer_stage["loss_closure"] = loss_closure
     stages = [
         stage("炉次流水", f"截止前仍可售 {len(current)} 炉，需查 {len(current_errors) + len(intake.rejected)} 条", [ovens.lot_clock(ticket, config["minute"]) for ticket in current] + current_errors + [x.evidence() for x in intake.rejected]),
         stage("损耗核算", f"已处理 {ledger.read_count} 条变动，报损及捐赠 {totals['disposed']} 件", usable + ledger_errors),
         stage("余货拟合", f"按 {len(training)} 种商品独立拟合尾段销量", forecasts + replay + transfer_check + denied),
         stage("折价区间", f"批准前核对 {len(forecasts)} 个区间和历史距离", [{"商品": sku, **uncertainty.summarize(model[1])} for sku, model in training.items()]),
         stage("促销限量", f"按 ¥{budget} 上限预留 ¥{used/100:.2f}", rows + [diagnostics.evidence()] + comparison + approvals.stock_movements(rows)),
-        stage("日结汇总", f"{receipts_summary['approved']} 张收据验证通过，{receipts_summary['exceptions']} 张待查", receipts + [line.evidence() for line in cashbook] + coupon_issues),
+        drawer_stage,
     ]
     series = [{"label": row["lot"], "value": row["at_risk"]} for row in sorted(rows, key=lambda row: row["lot"])[:12]]
     return {"metrics": {"仍可售件数": totals["sellable"], "预留折扣（元）": used / 100,
@@ -111,3 +135,11 @@ def run(capacity: int | None = None, *, dataset: Path | None = None) -> dict:
                 "budget_cents": budget * 100, "comparison": comparison,
                 "reservations": approvals.burn_curve(rows),
             }, "model_replay": [trial.evidence() for trial in trials]}
+
+
+def __getattr__(name):
+    # 允许验证脚本从 pipeline 入口导入减损结案能力。
+    if name.startswith("__"):
+        raise AttributeError(name)
+    from .drawer_close import loss_close
+    return getattr(loss_close, name)
